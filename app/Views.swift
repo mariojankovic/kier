@@ -1279,6 +1279,34 @@ struct Flow: Layout {
 
 // MARK: Setup
 
+// Setup > System: the update check, in the place people look for it first. The orb's menu and the menu bar have the
+// same one, and what it finds shows on the island as always. Only the downloaded Kier AI updates itself, so a
+// development build has no such panel.
+private struct UpdatePanel: View {
+  let updater: Updater
+  // Redrawn when an update is found or taken.
+  @ObservedObject var offer: Updater.Offer
+
+  var body: some View {
+    let found = updater.pending
+    Panel(title: "Updates", footer: "Kier AI also looks for a new version by itself every few hours. It never installs one unasked.") {
+      HStack(alignment: .center, spacing: 14) {
+        IconTile(symbol: "arrow.down.circle")
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Kier AI \(updater.current)").font(.kierCardTitle)
+          Text(found.map { "Kier AI \($0) is out." } ?? "See whether a newer version is out.")
+            .font(.system(size: 12.5)).foregroundStyle(Kier.dim).fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer(minLength: 12)
+        Button(found.map { "Update to Kier AI \($0)" } ?? "Check for Updates…") { updater.checkNow() }
+          .buttonStyle(PillButton(prominent: found != nil))
+          .disabled(updater.busy)
+      }
+      .padding(.vertical, 11)
+    }
+  }
+}
+
 struct SetupView: View {
   @Environment(Store.self) var store
   // Read by the island (Companion in Orb.swift), which follows changes as they're made.
@@ -1486,6 +1514,7 @@ struct SetupView: View {
           }
         }
           }
+      if let updater { UpdatePanel(updater: updater, offer: updater.offer) }
       // Shown whole before it's copied, and never sent by Kier: you paste it where you report the bug.
       Panel(title: "Diagnostics", footer: "Only what's shown here: versions, which parts run, counts, and the kinds of trouble in Kier's log, never their words. No names, messages, chats, files or paths. Kier never sends it; you copy it into your bug report.") {
         row("Report for a bug", report == nil ? "See exactly what it holds before you copy it." : nil, symbol: "stethoscope") {

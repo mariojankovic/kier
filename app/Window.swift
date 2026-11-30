@@ -109,7 +109,10 @@ final class Viewer: NSObject, NSWindowDelegate {
       m.target = target
       return m
     }
-    submenu("Kier AI", [item("Hide Kier AI", #selector(NSApplication.hide(_:)), "h"), item("Quit Kier AI", #selector(quit), "q", target: self)])
+    // The update check sits where a Mac app keeps it, as well as on the orb and in the menu bar.
+    submenu("Kier AI", [item("Check for Updates…", #selector(checkUpdates), "", target: self), .separator(),
+                         item("Hide Kier AI", #selector(NSApplication.hide(_:)), "h"), item("Quit Kier AI", #selector(quit), "q", target: self)])
+    main.items.first?.submenu?.delegate = self
     submenu("Edit", [
       item("Undo", Selector(("undo:")), "z"), item("Redo", Selector(("redo:")), "Z"), .separator(),
       item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"),
@@ -118,5 +121,17 @@ final class Viewer: NSObject, NSWindowDelegate {
     submenu("View", [item("Reload", #selector(reload), "r", target: self)])
     submenu("Window", [item("Close", #selector(NSWindow.performClose(_:)), "w"), item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")])
     NSApp.mainMenu = main
+  }
+
+  @objc func checkUpdates() { updater?.checkNow() }
+}
+
+// Read as the menu opens, because the updater starts after the menu is made: an update already found is named, as on
+// the orb, and a development build, which never updates itself, shows neither the item nor its separator.
+extension Viewer: NSMenuDelegate {
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    guard let at = menu.items.firstIndex(where: { $0.action == #selector(checkUpdates) }) else { return }
+    menu.items[at].title = updater?.pending.map { "Update to Kier AI \($0)" } ?? "Check for Updates…"
+    for item in menu.items[at...].prefix(2) { item.isHidden = updater == nil }
   }
 }

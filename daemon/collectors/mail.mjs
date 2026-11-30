@@ -313,6 +313,31 @@ function noteKierMail(db, store, at) {
   } catch {} finally { database?.close() }
 }
 
+// A Kier Mail message read before its body was downloaded (a Sent copy, mail not yet opened) is read again once
+// Kier Mail has the body, so a reply like "plaćeno" counts for the card it settles.
+export function fillKierMailBodies(db, store, at = now()) {
+  let database
+  try {
+    const rows = db.prepare(`select id, json_extract(meta, '$.copyKey') copy, json_extract(meta, '$.subject') subject from items
+      where source = 'mail' and ts > ? and json_valid(meta) and json_extract(meta, '$.client') = 'sweep'
+      and json_extract(meta, '$.bodyKind') = 'preview' order by ts desc limit ?`).all(at - 14 * 86400, PAGE_SIZE)
+    if (!rows.length) return 0
+    database = new DatabaseSync(store.path, { readOnly: true })
+    const find = database.prepare('select substr(body_text, 1, 65536) body from messages where id = ? and body_text is not null')
+    const update = db.prepare(`update items set text = ?, meta = json_set(meta, '$.body', ?, '$.bodyKind', 'plain') where id = ?`)
+    let filled = 0
+    for (const r of rows) {
+      const pk = Number(String(r.copy || '').split(':').pop())
+      const body = Number.isInteger(pk) && pk > 0 ? find.get(pk)?.body : null
+      if (body == null) continue
+      const snippet = redactValue(newlyWritten(body).slice(0, 2000))
+      update.run([String(r.subject || '').slice(0, 500), snippet].filter(Boolean).join('\n'), snippet, r.id)
+      filled++
+    }
+    return filled
+  } catch { return 0 } finally { database?.close() }
+}
+
 export function collect(db, { stores = mailStores(), limit = PAGE_SIZE, at = now() } = {}) {
   if (isOff(source)) return 0
   limit = Math.max(1, Math.min(PAGE_SIZE, Math.trunc(limit) || PAGE_SIZE))
@@ -320,7 +345,7 @@ export function collect(db, { stores = mailStores(), limit = PAGE_SIZE, at = now
   for (const store of stores) {
     const key = `mail:${store.client}:${hash(store.path).slice(0, 16)}`
     let copy
-    if (store.client === 'sweep') noteKierMail(db, store, at)
+    if (store.client === 'sweep') { noteKierMail(db, store, at); fillKierMailBodies(db, store, at) }
     try {
       const previous = cursor(db, key, null)
       const saved = previous ? JSON.parse(previous) : null

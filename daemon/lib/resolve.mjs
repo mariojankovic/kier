@@ -171,10 +171,27 @@ export async function describe(db, lines) {
 // Cards with no conversation of their own: an AI session's question, and one of your reminders, whose neighbours in its
 // list are other reminders, not a chat.
 const NO_CHAT = new Set(['ai', 'reminders', 'kier'])
+const PERSON_CHATS = new Set(['whatsapp', 'imessage', 'discord'])
+
+// An open card keeps its window open: three days from the message, from its due date, or from the owner reopening it.
+export function evidenceUntil(task) {
+  const due = /^\d{4}-\d{2}-\d{2}$/.test(task.due || '') ? Math.floor(Date.parse(`${task.due}T23:59:59`) / 1000) || 0 : 0
+  const reopened = task.status === 'open' ? Number(task.done_at) || 0 : 0
+  return Math.min(now(), Math.max(task.ts, due, reopened) + WINDOW)
+}
+
+const fold = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim()
+// A person in a mail by name, or by an address like nika.horvat@ when the name is missing.
+const local = (address) => String(address || '').includes('@') ? String(address).split('@')[0].replace(/[._-]+/g, ' ') : ''
+const mailPeople = (m) => { const meta = metaOf(m); const from = Array.isArray(meta.from) ? meta.from : meta.from ? [meta.from] : []
+  return [m.sender, ...[...from, ...(meta.to || []), ...(meta.cc || [])].flatMap((a) => typeof a === 'string' ? [a, local(a)] : [a?.name, local(a?.email)])] }
+const mailLine = (m, labels) => ({ kind: 'chat', id: m.id, record: evidenceRecord(m), text: m.text, owner: ownerAuthored(m), ts: m.ts,
+  line: labels ? evidenceLine(m, `[${m.source === 'mail' ? 'email' : m.source}, ${m.thread}, ${clock(m.ts)}] ${String(m.text || '').slice(0, 200)}`)
+    : `[${m.source === 'mail' ? 'email' : m.source}, ${m.thread}, ${clock(m.ts)}] ${m.from_me ? N : m.sender}: ${String(m.text || '').replace(/\s+/g, ' ').slice(0, 200)}` })
 
 export function evidence(db, task, auth = localAuthorization(), { evidenceLabels = false } = {}) {
   db = readScope(db, auth)
-  const until = Math.min(now(), task.ts + WINDOW)
+  const until = evidenceUntil(task)
   // Later, or the same minute but stored after it (Discord gives only the minute; tasks.mjs `replied`).
   const rid = db.prepare('select rowid from items where id = ?').get(task.id)?.rowid ?? Number.MAX_SAFE_INTEGER
   const chat = NO_CHAT.has(task.source) ? [] : db.prepare(`select * from items where source = ? and thread = ?
@@ -208,7 +225,14 @@ export function evidence(db, task, auth = localAuthorization(), { evidenceLabels
     ? db.prepare(`select * from items where source in ('whatsapp', 'imessage', 'discord', 'chat', 'mail', 'notifications')
         and ts > ? and ts <= ? and not (source = ? and thread = ?) order by ts desc limit 400`).all(task.ts, until, task.source, task.thread)
         .map(m => ({ ...m, text: authoredText(m) })).filter((m) => PAID.test(m.text || '')).slice(0, 6).reverse()
-        .map((m) => ({ kind: 'chat', record: evidenceRecord(m), text: m.text, owner: ownerAuthored(m), ts: m.ts, line: evidenceLabels ? evidenceLine(m, `[${m.source === 'mail' ? 'email' : m.source}, ${m.thread}, ${clock(m.ts)}] ${String(m.text || '').slice(0, 200)}`) : `[${m.source === 'mail' ? 'email' : m.source}, ${m.thread}, ${clock(m.ts)}] ${m.from_me ? N : m.sender}: ${String(m.text || '').replace(/\s+/g, ' ').slice(0, 200)}` }))
+        .map((m) => mailLine(m, evidenceLabels))
+    : []
+  // A promise in a one-to-one chat is often settled by mail with that same person: their offer, invoice or receipt.
+  const person = PERSON_CHATS.has(task.source) ? fold(task.thread) : ''
+  const theirMail = person.includes(' ')
+    ? db.prepare(`select * from items where source = 'mail' and ts > ? and ts <= ? order by ts desc limit 400`).all(task.ts, until)
+        .filter((m) => mailPeople(m).some((n) => fold(n) === person)).slice(0, 6).reverse()
+        .map(m => mailLine({ ...m, text: authoredText(m) }, evidenceLabels))
     : []
   // Sent mail can settle work requested in a different chat or in Ask. Keep
   // recipients in the evidence so the model must match both person and action.
@@ -219,7 +243,7 @@ export function evidence(db, task, auth = localAuthorization(), { evidenceLabels
     .map(m => {
       const meta = metaOf(m)
       const to = (meta.to || []).map(a => typeof a === 'string' ? a : a.name || a.email || '').join(', ')
-      return { kind: 'chat', record: evidenceRecord(m), text: m.text, owner: ownerAuthored(m), ts: m.ts,
+      return { kind: 'chat', id: m.id, record: evidenceRecord(m), text: m.text, owner: ownerAuthored(m), ts: m.ts,
         line: evidenceLabels ? evidenceLine(m, `[email to ${to}, ${m.thread}, ${clock(m.ts)}] ${String(m.text || '').slice(0, 400)}`) : `[email to ${to}, ${m.thread}, ${clock(m.ts)}] ${N}: ${String(m.text || '').replace(/\s+/g, ' ').slice(0, 400)}` }
     })
   // What you told Kier about it in its chat ("I gave Claude this", "done"): your words, so the same rules apply.
@@ -227,7 +251,9 @@ export function evidence(db, task, auth = localAuthorization(), { evidenceLabels
     .map((c) => ({ kind: 'kier', record: evidenceRecord({ source: 'kier', from_me: 1, ts: c.ts, text: c.q }), text: authoredText({ text: c.q }), owner: true, ts: c.ts, line: `[${N} told Kier about it, ${clock(c.ts)}] ${N}: ${String(c.q).replace(/\s+/g, ' ').slice(0, 300)}` }))
   const screen = onScreen(db, task, until)
   const links = github([task.text, ...before, ...chat.map((c) => c.line)].join(' '))
-  return [...links, ...chat, ...paid, ...sentMail, ...told, ...screen, ...work].map(e => ({ ...e,
+  const seen = new Set()
+  const once = (e) => !e.id || (!seen.has(e.id) && seen.add(e.id))
+  return [...links, ...chat, ...paid, ...theirMail, ...sentMail, ...told, ...screen, ...work].filter(once).map(e => ({ ...e,
     line: !evidenceLabels || e.line.startsWith('[source=') ? e.line : evidenceLine({ source: e.kind === 'chat' ? 'screen' : e.kind, from_me: e.owner === true }, e.line),
   }))
 }
@@ -239,7 +265,7 @@ function session(w) {
   return `[AI session, ${clock(m.at || w.ts)}] ${w.text}${m.request ? `; you last asked: "${clip(m.request, 160)}"` : ''}${m.latest ? `; it last said: "${clip(m.latest, 240)}"` : ''}`
 }
 
-const SYSTEM = `You check whether a task in ${N}'s vault has been done. You see the task, the message it came from, and numbered lines of what happened after it: later messages in the same chat, ${N}'s code commits, pull requests ${N} opened, AI coding sessions, and what GitHub says now about links in the chat.
+const SYSTEM = `You check whether a task in ${N}'s vault has been done. You see the task, the message it came from, and numbered lines of what happened after it: later messages in the same chat, emails with the same person, ${N}'s code commits, pull requests ${N} opened, AI coding sessions, and what GitHub says now about links in the chat.
 
 The summary of the task can be wrong; trust the chat before it for what the task really is. done is true only when one line clearly shows this exact task was done, answered or is no longer needed: a commit or pull request that fixes exactly that thing, something new on the feed where such things are published, after the promise and about the same change (release notes can be posted as a blog post about that change), ${N} saying it's done ("fixano", "riješeno", "gotovo", "evo", "poslao sam", "done", "sent"), or the other person confirming or cancelling it. When the task is to pass something on ("tell him to check the PR", "reci mu da pogleda"), passing it on is doing it: ${N} telling that person, or, when it was meant for an AI ${N} works with, an AI session whose "you last asked" carries that same request. Work on a similar topic is not enough. If unsure, done is false.
 
@@ -329,7 +355,8 @@ export function recordCompletion(db, task, proof, reason, url = null) {
   const origin = proof?.owner === true && ['chat', 'kier'].includes(proof.kind) && matchesCompletedTask(task, proof.text, proof.record?.recipients?.to || []) ? 'owner-message' : null
   const status = !ownerCreated(task) && origin ? 'handled' : 'looks_done'
   return db.prepare(`insert into task_state (item_id, status, changed_at, reason, url, completion_origin)
-    values (?, ?, ?, ?, ?, ?) on conflict(item_id) do nothing`)
+    values (?, ?, ?, ?, ?, ?) on conflict(item_id) do update set status = excluded.status, changed_at = excluded.changed_at,
+      reason = excluded.reason, url = excluded.url, completion_origin = excluded.completion_origin where task_state.status = 'open'`)
     .run(task.id, status, now(), reason, url, status === 'looks_done' ? null : origin)
 }
 
@@ -346,7 +373,8 @@ export async function resolvePending(db, limit = 4, { answered = false, now: ask
   const later = db.prepare('select sender, ts from items where source = ? and thread = ? and ts > ? order by ts desc limit 200')
   const movedOn = (t) => t.source !== 'ai' && t.ts < now() - 10 * 60
     && later.all(t.source, t.thread, Math.max(t.ts + 60, checked.get(t.id) || 0)).filter(sameConversation(t)).length > 0
-  const open = tasks(db, { days: 14 }).filter((t) => (t.state === 'open' || t.state === 'overdue') && !t.status && KINDS.has(t.card) && !callIntent(t)
+  // A card the owner reopened stays checked, against what happened after the reopen.
+  const open = tasks(db, { days: 14 }).filter((t) => (t.state === 'open' || t.state === 'overdue') && (!t.status || t.status === 'open') && KINDS.has(t.card) && !callIntent(t)
     // `now`: you asked for a look (Check now), so every open card gets one, however recently it had the last.
     && (asked || fresh(t) || (!answered && t.ts < now() - 3600 && ((checked.get(t.id) || 0) < now() - RECHECK || newWork(t))) || (!answered && movedOn(t))))
     .sort((a, b) => Number(fresh(b)) - Number(fresh(a))).slice(0, limit)
@@ -361,7 +389,9 @@ export async function resolvePending(db, limit = 4, { answered = false, now: ask
     // Your own promise to publish something can be checked where you publish it.
     // Commits first get their pull requests' descriptions, then the evidence is read again with them.
     const first = evidence(db, t)
+    const reopened = t.status === 'open' ? Number(t.done_at) || 0 : 0
     const lines = [...((await describe(db, first).catch(() => 0)) ? evidence(db, t) : first), ...(t.from_me ? await newSince(db, t).catch(() => []) : [])]
+      .filter((l) => !reopened || (l.ts || 0) > reopened)
     const verdict = lines.length ? await judge(db, t, lines).catch(() => null) : null
     let proof = verdict?.done === true ? lines[Number(verdict.line) - 1] : null
     // A model verdict can suggest completion, but only the deterministic action
