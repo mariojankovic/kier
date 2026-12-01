@@ -7,7 +7,7 @@ import { config } from './config.mjs'
 import { nearest } from './meaning.mjs'
 import { planInfo } from './plans.mjs'
 import { now } from './db.mjs'
-import { announced, brief } from './tasks.mjs'
+import { announced, birthday, brief } from './tasks.mjs'
 import { ollamaUp } from './tagger.mjs'
 import { P } from './lang.mjs'
 
@@ -42,7 +42,7 @@ async function ask(system, user) {
 // What the coming week holds that hasn't been asked about yet, tomorrow first: its events and the tasks due then, by a
 // key that changes when the thing moves to another day.
 const upcoming = (b) => [
-  ...b.soon.events.map((e) => ({ day: e.day, key: `${e.id}@${e.day}`, text: e.text })),
+  ...b.soon.events.filter((e) => !birthday(e)).map((e) => ({ day: e.day, key: `${e.id}@${e.day}`, text: e.text })),
   // A task that looks done already is waiting for a yes or no, not for a heads-up.
   ...b.soon.tasks.filter(announced).map((t) => ({ day: t.due, key: `${t.id}@${t.due}`, text: `${t.summary}${t.when_words ? ` (${t.when_words})` : ''}`, task: t.id })),
 ].sort((x, y) => x.day.localeCompare(y.day))

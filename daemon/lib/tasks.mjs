@@ -1,4 +1,4 @@
-import { ASK_VERBS } from './lang.mjs'
+import { ASK_VERBS, isBirthday } from './lang.mjs'
 import { evidenceLine, ownerCreated } from './evidence-trust.mjs'
 import { authorization, readScope } from './authorization.mjs'
 import { callIntent, callbackCompletion } from './callbacks.mjs'
@@ -6,7 +6,7 @@ import { config } from './config.mjs'
 import { localDate } from './dates.mjs'
 import { authoredText, ownerCompletion, ownerCompletionClaim } from './completion-evidence.mjs'
 import { now } from './db.mjs'
-import { planEvents } from './plans.mjs'
+import { planEvents, plans } from './plans.mjs'
 import { SECOND } from './second.mjs'
 import { actionCard, actionTitle, priorityStatement, replyQuestion } from './owner-action.mjs'
 import { isOff, offClause } from './settings.mjs'
@@ -180,11 +180,27 @@ export function events(db, fromIso, toIso, { sources, auth = authorization(sourc
   const [from] = dayRange(fromIso)
   const [, to] = dayRange(toIso)
   const calendar = (sources && !sources.includes('calendar')) || isOff('calendar') ? []
-    : db.prepare("select id, thread, ts, text, meta from items where source = 'calendar' and ts >= ? and ts < ? order by ts").all(from, to)
+    : db.prepare(`select id, thread, ts, text, meta from items where source = 'calendar' and ts >= ? and ts < ?
+      and id not in (select id from hidden_events) order by ts`).all(from, to)
       .map((e) => { const m = JSON.parse(e.meta || '{}'); return { ...e, allDay: m.allDay, ...(m.end && { end: m.end }), day: isoDay(e.ts) } })
   const chats = planEvents(db, fromIso, toIso, { sources })
     .filter((p) => !calendar.some((e) => e.day === p.day && !e.allDay && !p.allDay && Math.abs(e.ts - p.ts) <= 15 * 60))
   return [...calendar, ...chats].sort((a, b) => a.ts - b.ts)
+}
+
+// Hide on a line under Coming up or Today. A plan Kier read from a chat was a misreading, so its messages stop counting
+// as a plan and the whole series goes; a calendar event stays in Calendar and only leaves Kier's lists.
+export function hideEvent(db, id) {
+  if (id.startsWith('plan:')) {
+    const p = plans(db, { auth: authorization(null) }).find((x) => x.id === id)
+    if (!p) return false
+    const off = db.prepare('update plans set is_plan = 0 where item_id = ?')
+    for (const item of p.items) off.run(item)
+    return true
+  }
+  if (!db.prepare("select 1 from items where id = ? and source = 'calendar'").get(id)) return false
+  db.prepare('insert or replace into hidden_events (id, at) values (?, ?)').run(id, now())
+  return true
 }
 
 const SECTION_MAX = 6
@@ -305,12 +321,15 @@ export function briefMoment(b, at = now()) {
 // announced a day ahead as well: that kept a task you had seen go away on the Today card until its day passed.
 export const announced = (t) => !['looks_done', 'looks_unneeded'].includes(t.state)
 
+// A birthday on the calendar (the Birthdays calendar, or "Ana's birthday" on your own) gets no heads-up.
+export const birthday = (e) => !e.plan && isBirthday(e.text, e.thread)
+
 // The coming week's events and dated tasks the model said are worth a heads-up (headsup.mjs), soonest first.
 function ahead(db, b) {
   const asked = db.prepare('select important, label, context from heads_up where key = ?')
   const when = (x) => `${x.day} ${x.ts ? timeLabel(x.ts) : '99:99'}`
   return [
-    ...b.soon.events.map((e) => ({ id: e.id, day: e.day, ts: e.allDay ? null : e.ts, end: e.end || null, allDay: !!e.allDay, text: e.text, h: asked.get(`${e.id}@${e.day}`) })),
+    ...b.soon.events.filter((e) => !birthday(e)).map((e) => ({ id: e.id, day: e.day, ts: e.allDay ? null : e.ts, end: e.end || null, allDay: !!e.allDay, text: e.text, h: asked.get(`${e.id}@${e.day}`) })),
     ...b.soon.tasks.filter(announced).map((t) => ({ id: t.id, card: t.id, day: t.due, ts: null, text: t.summary, from: from(t), h: asked.get(`${t.id}@${t.due}`) })),
   ].filter((x) => x.h?.important === 1).map((x) => ({ ...x, label: x.h.label || x.text, context: x.h.context || null }))
     .sort((x, y) => when(x).localeCompare(when(y)))

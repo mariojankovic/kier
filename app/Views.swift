@@ -475,6 +475,7 @@ struct CompletedView: View {
 }
 
 struct EventRow: View {
+  @Environment(Store.self) var store
   let event: Event
   var withDay = false
 
@@ -489,6 +490,7 @@ struct EventRow: View {
       Spacer(minLength: 0)
     }
     .padding(.vertical, 12)
+    .contextMenu { if let id = event.id { Button("Hide") { store.hideEvent(id) } } }
   }
 }
 

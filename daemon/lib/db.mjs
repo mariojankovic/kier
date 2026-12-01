@@ -74,6 +74,8 @@ export function open(path = dbPath, { readOnly = false } = {}) {
     -- Tomorrow's events and dated tasks, each asked once whether it's worth a heads-up the day before (headsup.mjs).
     create table if not exists heads_up (key text primary key, important integer not null, label text, at integer not null);
     create table if not exists vectors (item_id text primary key, v blob not null);
+    -- Calendar events you hid from Coming up and Today: Kier got them wrong, or they're not worth a line.
+    create table if not exists hidden_events (id text primary key, at integer not null);
     -- Each chat message read for a plan (plans.mjs): most aren't one; one that is says what, which day and when.
     create table if not exists plans (item_id text primary key, is_plan integer not null, what text, day text, starts text, ends text,
       weekly integer, cancelled integer, read_at integer not null);

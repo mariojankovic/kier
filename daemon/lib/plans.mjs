@@ -53,6 +53,18 @@ function prompt(db, item) {
   return `Chat: ${item.thread}\n${before.length ? `Earlier messages:\n${before.map(line).join('\n')}\n\n` : ''}Message to read:\n${line(item)}`
 }
 
+// A bare time only dates a plan to the day it was sent when the message has that time in it: "12.12." is a date, and
+// read as 12:00 it made a Saturday in December a meeting that same afternoon.
+function saysTime(text, hhmm) {
+  const [h, m] = hhmm.split(':').map(Number)
+  const t = String(text)
+  const clocks = [...t.matchAll(/(?<![\d.:])([01]?\d|2[0-3]):([0-5]\d)(?!\d)/g), ...t.matchAll(/(?<![\d.:])([01]?\d|2[0-3])\.([0-5]\d)(?![\d.])/g)]
+  if (clocks.some((x) => +x[1] === h && +x[2] === m)) return true
+  if (m) return false
+  const hours = [...t.matchAll(/\b(\d{1,2})\s?h\b/gi), ...t.matchAll(/\b(\d{1,2})\s?(?:am|pm)\b/gi)].map((x) => +x[1])
+  return hours.some((x) => x === h || x + 12 === h)
+}
+
 const clock = (s) => (/^([01]?\d|2[0-3]):[0-5]\d$/.test(String(s || '').trim()) ? String(s).trim().padStart(5, '0') : '')
 
 // The model's JSON as a plan row; the day from the message's words, or a bare time means the day it was sent.
@@ -60,7 +72,7 @@ export function parse(raw, item) {
   const out = parseModelJSON(String(raw).match(/\{[\s\S]*\}/)?.[0] ?? 'null', 'PLANS_JSON_INVALID')
   if (!out || typeof out !== 'object') throw failure('PLANS_JSON_INVALID')
   const starts = clock(out.start)
-  const day = resolveDue(String(out.when || ''), '', item.ts, item.text) || (starts && TIME.test(item.text) ? isoDay(item.ts) : '')
+  const day = resolveDue(String(out.when || ''), '', item.ts, item.text) || (starts && saysTime(item.text, starts) ? isoDay(item.ts) : '')
   const what = String(out.what || '').replace(/[."]/g, '').trim().slice(0, 60)
   const yes = out.plan === true && !!day && !!what
   return { item_id: item.id, is_plan: yes ? 1 : 0, what: yes ? what : '', day: yes ? day : '', starts: yes ? starts : '', ends: yes ? clock(out.end) : '',
@@ -108,6 +120,15 @@ const weekday = (iso) => new Date(`${iso}T12:00:00Z`).getUTCDay()
 const weekOf = (iso) => plusDays(iso, -((weekday(iso) + 6) % 7))
 const NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 
+// Without a message saying it's weekly, a plan only repeats when the same thing is named in different weeks. Two
+// one-offs that happened to share a weekday and a word ("Meeting at kindergarten", "Meeting") are not a series.
+const named = (what) => words(what).sort().join(' ')
+function repeats(rows) {
+  const weeks = new Map()
+  for (const r of rows) weeks.set(named(r.what), (weeks.get(named(r.what)) || new Set()).add(weekOf(r.day)))
+  return [...weeks.values()].some((w) => w.size > 1)
+}
+
 // Plan rows (with their message's thread and ts) as plans: same chat, same weekday, a word of what in common.
 export function group(rows) {
   const plans = []
@@ -123,7 +144,7 @@ export function group(rows) {
     return {
       id: `plan:${p.rows[0].item_id}`, source: p.source, thread: p.thread, weekday: p.weekday,
       what: latest.what, starts: timed?.starts || '', ends: timed?.ends || '',
-      weekly: on.some((r) => r.weekly) || new Set(on.map((r) => weekOf(r.day))).size > 1,
+      weekly: on.some((r) => r.weekly) || repeats(on),
       first: on.length ? on.map((r) => r.day).sort()[0] : p.rows[0].day, days: [...new Set(on.map((r) => r.day))],
       off: new Set(p.rows.filter((r) => r.cancelled).map((r) => r.day)),
       said: Math.max(...p.rows.map((r) => r.ts)), items: p.rows.map((r) => r.item_id),

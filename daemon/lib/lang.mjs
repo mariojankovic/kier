@@ -68,12 +68,26 @@ const EXCLAIM = {
 }
 for (const [l, list] of Object.entries(EXCLAIM)) if (WORDS[l]) WORDS[l].exclaim = list
 
+// Birthdays sit on the calendar as all-day events, every year: a reminder, not something to prepare for.
+const BIRTHDAY = {
+  en: ['birthday', 'birthdays', 'bday', 'b-day'],
+  hr: ['rođendan', 'rodjendan', 'rodendan', 'rođendani', 'rođendana', 'rođ'],
+  de: ['geburtstag', 'geburtstage'],
+  es: ['cumpleaños', 'cumpleanos', 'cumple'],
+  fr: ['anniversaire', 'anniversaires'],
+  it: ['compleanno', 'compleanni'],
+  pt: ['aniversário', 'aniversario', 'aniversários'],
+  nl: ['verjaardag', 'verjaardagen', 'jarig'],
+}
+for (const [l, list] of Object.entries(BIRTHDAY)) if (WORDS[l]) WORDS[l].birthday = list
+
 const esc = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const words = (kind) => langs.flatMap((l) => WORDS[l]?.[kind] || [])
 // Whole words only, in any script: "nu" is Dutch for now, not part of "menu".
 // `but` leaves out words that mean something else too: "evo" is "here you go" as often as "done".
 // A text with its exclamations as "omg".
 export const calmed = (text) => (words('exclaim').length ? String(text).replace(new RegExp(`(?<!\\p{L})(${words('exclaim').map(esc).join('|')})(?!\\p{L})`, 'giu'), 'omg') : text)
+export const isBirthday = (...texts) => { const re = wordRegex('birthday'); return texts.some((t) => re.test(String(t || ''))) }
 export const wordRegex = (kind, but = []) => new RegExp(`(?<!\\p{L})(${words(kind).filter((w) => !but.includes(w)).map(esc).join('|')})(?!\\p{L})`, 'iu')
 
 // Dates. Weekdays are matched by how a word starts (short stems only as whole words); relative words anywhere, in this

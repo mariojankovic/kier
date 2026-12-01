@@ -742,6 +742,15 @@ final class Store {
     }
   }
 
+  // Hide on a Coming up or Today line: a plan Kier misread from a chat goes for good, a calendar event leaves Kier's
+  // lists and stays in Calendar.
+  func hideEvent(_ id: String) {
+    Task {
+      await post("/api/event/hide", ["id": id])
+      if let b: Brief = await fresh("/api/brief") { brief = b }
+    }
+  }
+
   func addToCalendar(_ card: Card) { Task { await post("/api/calendar", ["id": card.id]) } }
 
   // The chat itself when the card links to it, else the app the conversation lives in.
